@@ -166,10 +166,33 @@ class LEADST_SEO {
 		$languages = LEADST_Languages::active_with_source();
 		$types = (array) apply_filters( 'leadst_sitemap_post_types', array( 'post', 'page' ) );
 		$query = new WP_Query( array( 'post_type' => $types, 'post_status' => 'publish', 'posts_per_page' => 1, 'fields' => 'ids', 'no_found_rows' => false, 'suppress_filters' => false ) );
-		$pages = max( 1, (int) ceil( (int) $query->found_posts / 500 ) );
+		$all_pages = max( 1, (int) ceil( (int) $query->found_posts / 500 ) );
+
+		$translated_only = (bool) leadst()->get( 'sitemap_translated_only' );
+		$source          = leadst()->get( 'source_language', 'en' );
+		$done            = $translated_only ? LEADST_DB::warm_done_counts() : array();
+
 		echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
 		echo '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
 		foreach ( array_keys( $languages ) as $slug ) {
+			$pages = $all_pages;
+
+			// The source language is never pre-filled -- its pages are
+			// already in the source language -- so it always lists
+			// everything published. Only the translations are held back
+			// until the crawler has actually produced them.
+			if ( $translated_only && $slug !== $source ) {
+				$count = isset( $done[ $slug ] ) ? (int) $done[ $slug ] : 0;
+
+				// Nothing translated yet: leave the language out of the
+				// index rather than advertise a sitemap with no URLs.
+				if ( $count < 1 ) {
+					continue;
+				}
+
+				$pages = max( 1, (int) ceil( $count / 500 ) );
+			}
+
 			for ( $i = 1; $i <= $pages; $i++ ) {
 				$part = 1 === $i ? '' : '-' . $i;
 				printf( "\t<sitemap><loc>%s</loc></sitemap>\n", esc_url( home_url( '/leadst-sitemap-' . $slug . $part . '.xml' ) ) );
@@ -188,22 +211,67 @@ class LEADST_SEO {
 		$router = LEADST_Router::instance();
 		$languages = LEADST_Languages::active_with_source();
 		$types = (array) apply_filters( 'leadst_sitemap_post_types', array( 'post', 'page' ) );
-		$query = new WP_Query( array(
-			'post_type' => $types, 'post_status' => 'publish', 'posts_per_page' => 500,
-			'paged' => max( 1, (int) $page ), 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC',
-			'no_found_rows' => true, 'suppress_filters' => false,
-		) );
+		$page = max( 1, (int) $page );
+
+		$translated_only = (bool) leadst()->get( 'sitemap_translated_only' );
+		$source          = leadst()->get( 'source_language', 'en' );
+		$entries         = array();
+
+		if ( $translated_only && $lang !== $source ) {
+			// The crawler stores source URLs and translates at fetch time,
+			// so these go through the router below exactly like permalinks.
+			$urls = LEADST_DB::warm_done_urls( $lang, 500, ( $page - 1 ) * 500 );
+
+			foreach ( $urls as $url ) {
+				// lastmod is optional, and resolving a URL back to its post
+				// is the only way to date it. A URL whose post has since
+				// been deleted or moved simply goes out without one.
+				$id = url_to_postid( $url );
+
+				$entries[ $url ] = $id ? get_post_modified_time( 'c', true, $id ) : '';
+			}
+		} else {
+			$query = new WP_Query( array(
+				'post_type' => $types, 'post_status' => 'publish', 'posts_per_page' => 500,
+				'paged' => $page, 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC',
+				'no_found_rows' => true, 'suppress_filters' => false,
+			) );
+
+			if ( 1 === $page ) { $entries[ home_url( '/' ) ] = gmdate( 'c' ); }
+			foreach ( (array) $query->posts as $id ) { $entries[ get_permalink( $id ) ] = get_post_modified_time( 'c', true, $id ); }
+		}
+
 		echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
 		echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">' . "\n";
-		$entries = array();
-		if ( 1 === (int) $page ) { $entries[ home_url( '/' ) ] = gmdate( 'c' ); }
-		foreach ( (array) $query->posts as $id ) { $entries[ get_permalink( $id ) ] = get_post_modified_time( 'c', true, $id ); }
+		// An alternate is only declared for a language that actually holds
+		// the page. hreflang has to be reciprocal to count for anything, and
+		// a language that has not crawled this URL will not name it back.
+		$alternates = ( $translated_only && $entries )
+			? LEADST_DB::warm_done_langs_for( array_keys( $entries ) )
+			: array();
+
 		foreach ( $entries as $url => $modified ) {
 			printf( "\t<url>\n\t\t<loc>%s</loc>\n", esc_url( $router->translate_url( $lang, $url ) ) );
-			foreach ( $languages as $slug => $language ) {
+
+			$available = $languages;
+
+			if ( $translated_only ) {
+				$have = isset( $alternates[ $url ] ) ? (array) $alternates[ $url ] : array();
+
+				// The source language is always available: it is the page
+				// the crawler translated from.
+				$have[] = $source;
+
+				$available = array_intersect_key( $languages, array_flip( $have ) );
+			}
+
+			foreach ( $available as $slug => $language ) {
 				printf( "\t\t<xhtml:link rel=\"alternate\" hreflang=\"%s\" href=\"%s\" />\n", esc_attr( $language['hreflang'] ), esc_url( $router->translate_url( $slug, $url ) ) );
 			}
-			printf( "\t\t<lastmod>%s</lastmod>\n\t</url>\n", esc_html( $modified ) );
+			if ( '' !== $modified ) {
+				printf( "\t\t<lastmod>%s</lastmod>\n", esc_html( $modified ) );
+			}
+			echo "\t</url>\n";
 		}
 		echo '</urlset>';
 	}

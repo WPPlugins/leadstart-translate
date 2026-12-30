@@ -903,6 +903,21 @@ class LEADST_Router {
 			);
 		};
 
+		// "example.com/fr/" carries no scheme, so wp_parse_url() reads the
+		// whole string as the path and the hostname becomes the first
+		// segment. Give it a scheme first, then take only the path back.
+		$path = trim( (string) $path );
+
+		if ( '' !== $path && '/' !== $path[0] && ! preg_match( '#^[a-z][a-z0-9+.-]*://#i', $path ) ) {
+			$segments = explode( '/', $path );
+
+			// A dot in the first segment means it is a hostname, not a
+			// path: "example.com/fr/" against "fr/".
+			$path = ( false !== strpos( $segments[0], '.' ) )
+				? 'https://' . $path
+				: '/' . $path;
+		}
+
 		$parts = wp_parse_url( $path );
 		$path  = isset( $parts['path'] ) ? $parts['path'] : '/';
 		$query = isset( $parts['query'] ) ? $parts['query'] : '';

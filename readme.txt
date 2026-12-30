@@ -4,7 +4,7 @@ Tags: translate, multilingual, translation, localization, hreflang
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Donate link: https://leadstart.org/donate
@@ -122,6 +122,13 @@ Leadstart Translate is distributed under GPLv2 or later. We do not sell premium 
 
 
 == Changelog ==
+
+= 1.0.1 =
+* Cloud Translation requests are sized in encoded bytes against the API's 100,000 byte limit, and split across calls when a batch exceeds it.
+* A pageview now translates the whole page by default.
+* New setting, off by default: list only translated URLs in sitemaps. Entries are limited to pages the pre-fill crawl has completed, hreflang alternates to languages that hold the page, and languages with nothing translated are dropped from the index.
+* The URL tracer accepts an address pasted without a scheme.
+* An admin warning appears at ninety per cent of either character cap.
 
 = 1.0.0 =
 * Initial release.

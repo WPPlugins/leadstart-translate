@@ -20,12 +20,18 @@ defined( 'ABSPATH' ) || exit;
 class LEADST_Processor {
 
 	/**
-	 * Maximum strings translated synchronously during one pageview.
+	 * Strings translated synchronously during one pageview. Zero is no cap:
+	 * a page is translated in full before it is served.
 	 *
-	 * Everything above this is queued for the background worker so a first
-	 * visit to a cold page does not hang.
+	 * Cloud Translation documents no limit on segments per request, only a
+	 * request size of 100,000 bytes, which the engine's chunker enforces by
+	 * splitting a batch across calls. There is therefore no provider figure
+	 * to default to. What a cap buys is the visitor's time on a cold page,
+	 * so the choice belongs to the site: the leadst_live_limit filter and
+	 * the "Strings per pageview" setting both set it, and the pre-fill
+	 * crawl does the same work with nobody waiting.
 	 */
-	const LIVE_LIMIT = 60;
+	const LIVE_LIMIT = 0;
 
 	/**
 	 * Tags whose text is never translated.
@@ -663,7 +669,17 @@ class LEADST_Processor {
 			return $result;
 		}
 
-		$batch = array_slice( $missing, 0, self::LIVE_LIMIT );
+		/**
+		 * Filter how many strings one pageview may translate.
+		 *
+		 * Zero or less means no cap. A cap buys the visitor's time on a cold
+		 * page; the pre-fill crawl does the same work with nobody waiting.
+		 *
+		 * @param int    $limit Strings per pageview, 0 for no cap.
+		 * @param string $lang  Target language.
+		 */
+		$limit = (int) apply_filters( 'leadst_live_limit', (int) leadst()->get( 'live_limit', self::LIVE_LIMIT ), $lang );
+		$batch = $limit > 0 ? array_slice( $missing, 0, $limit ) : $missing;
 		$chars = 0;
 		foreach ( $batch as $text ) {
 			$chars += LEADST_DB::char_count( $text );

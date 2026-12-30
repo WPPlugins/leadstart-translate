@@ -173,6 +173,54 @@ class LEADST_Admin {
 				esc_html__( 'The selected translation engine is not configured. Check its key, model, provider connection, and region.', 'leadstart-translate' )
 			);
 		}
+
+		$this->cap_notice();
+	}
+
+	/**
+	 * Say something before a character cap stops translation.
+	 *
+	 * A reached cap makes the plugin serve pages untranslated and record
+	 * nothing: identical, from the outside, to a broken key or a stalled
+	 * worker. Warning at nine tenths turns a silent halt into a decision.
+	 *
+	 * @return void
+	 */
+	private function cap_notice() {
+		$caps = array(
+			'daily_char_cap'   => array(
+				/* translators: 1: characters used, 2: the cap. */
+				__( 'Daily character cap nearly reached: %1$s of %2$s. Translation stops silently at the cap and resumes tomorrow.', 'leadstart-translate' ),
+				LEADST_Budget::daily_used(),
+			),
+			'monthly_char_cap' => array(
+				/* translators: 1: characters used, 2: the cap. */
+				__( 'Monthly character cap nearly reached: %1$s of %2$s. Translation stops silently at the cap and resumes next month.', 'leadstart-translate' ),
+				LEADST_Budget::monthly_used(),
+			),
+		);
+
+		foreach ( $caps as $setting => $cap ) {
+			list( $message, $used ) = $cap;
+
+			$limit = max( 0, (int) leadst()->get( $setting, 0 ) );
+
+			// Zero means no cap at all, so there is nothing to warn about.
+			if ( ! $limit || $used < ( $limit * 0.9 ) ) {
+				continue;
+			}
+
+			printf(
+				'<div class="notice notice-warning"><p>%s</p></div>',
+				esc_html(
+					sprintf(
+						$message,
+						number_format_i18n( $used ),
+						number_format_i18n( $limit )
+					)
+				)
+			);
+		}
 	}
 
 	/**
@@ -260,6 +308,7 @@ class LEADST_Admin {
 			'translate_slugs'     => empty( $post['translate_slugs'] ) ? 0 : 1,
 			'canonical_slug_redirect' => empty( $post['canonical_slug_redirect'] ) ? 0 : 1,
 			'add_hreflang'        => empty( $post['add_hreflang'] ) ? 0 : 1,
+			'sitemap_translated_only' => empty( $post['sitemap_translated_only'] ) ? 0 : 1,
 			'translate_meta'      => empty( $post['translate_meta'] ) ? 0 : 1,
 			'live_translate'      => empty( $post['live_translate'] ) ? 0 : 1,
 			'block_bot_translate' => empty( $post['block_bot_translate'] ) ? 0 : 1,
@@ -275,6 +324,7 @@ class LEADST_Admin {
 			'cache_ttl'           => max( 300, (int) ( $post['cache_ttl'] ?? DAY_IN_SECONDS ) ),
 			'queue_batch_size'    => max( 5, min( 200, (int) ( $post['queue_batch_size'] ?? 40 ) ) ),
 			'warm_batch_size'     => max( 1, min( 25, (int) ( $post['warm_batch_size'] ?? 3 ) ) ),
+			'live_limit'          => max( 0, (int) ( $post['live_limit'] ?? 0 ) ),
 			'exclude_selectors'   => sanitize_textarea_field( $post['exclude_selectors'] ?? '' ),
 			'exclude_paths'       => sanitize_textarea_field( $post['exclude_paths'] ?? '' ),
 			'preserve_terms'      => sanitize_textarea_field( $post['preserve_terms'] ?? '' ),
@@ -846,6 +896,8 @@ class LEADST_Admin {
 							<label><input type="checkbox" name="translate_slugs" value="1" <?php checked( $settings['translate_slugs'] ); ?> /> <?php esc_html_e( 'Translate URL slugs (/es/sobre-nosotros/ instead of /es/about-us/)', 'leadstart-translate' ); ?></label><br />
 							<label><input type="checkbox" name="canonical_slug_redirect" value="1" <?php checked( $settings['canonical_slug_redirect'] ); ?> /> <?php esc_html_e( 'Redirect untranslated slugs to their translated form (/es/about-us/ to /es/sobre-nosotros/)', 'leadstart-translate' ); ?></label><br />
 							<label><input type="checkbox" name="add_hreflang" value="1" <?php checked( $settings['add_hreflang'] ); ?> /> <?php esc_html_e( 'Output hreflang tags and per-language sitemaps', 'leadstart-translate' ); ?></label><br />
+							<label><input type="checkbox" name="sitemap_translated_only" value="1" <?php checked( $settings['sitemap_translated_only'] ); ?> /> <?php esc_html_e( 'List only translated URLs in sitemaps', 'leadstart-translate' ); ?></label><br />
+							<p class="description"><?php esc_html_e( 'Sitemaps list only pages the pre-fill crawl has completed, and each entry names only the languages that actually have it. A language with nothing translated is left out of the sitemap index. Run the pre-fill before relying on this.', 'leadstart-translate' ); ?></p>
 							<label><input type="checkbox" name="translate_meta" value="1" <?php checked( $settings['translate_meta'] ); ?> /> <?php esc_html_e( 'Translate page titles, meta descriptions and social tags', 'leadstart-translate' ); ?></label>
 							<p class="description">
 								<?php
@@ -972,6 +1024,13 @@ class LEADST_Admin {
 						<td>
 							<input type="number" min="5" max="200" id="queue_batch_size" name="queue_batch_size" value="<?php echo esc_attr( $settings['queue_batch_size'] ); ?>" />
 							<label class="leadst-inline"><?php esc_html_e( 'Cache lifetime (seconds)', 'leadstart-translate' ); ?> <input type="number" min="300" step="300" name="cache_ttl" value="<?php echo esc_attr( $settings['cache_ttl'] ); ?>" /></label>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="live_limit"><?php esc_html_e( 'Strings per pageview', 'leadstart-translate' ); ?></label></th>
+						<td>
+							<input type="number" min="0" id="live_limit" name="live_limit" value="<?php echo esc_attr( $settings['live_limit'] ); ?>" />
+							<p class="description"><?php esc_html_e( 'How many untranslated strings a single visit may translate before the rest is left to the background worker. Zero, the default, translates the page in full. A number here caps how long a visitor can wait on a page nobody has opened yet; the translation provider imposes no limit of its own.', 'leadstart-translate' ); ?></p>
 						</td>
 					</tr>
 					<tr>

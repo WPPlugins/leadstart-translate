@@ -3,7 +3,7 @@
  * Plugin Name:       Leadstart Translate
  * Plugin URI:        https://wordpress.org/plugins/leadstart-translate/
  * Description:       Multilingual WordPress with selectable Google Cloud, Gemini, WordPress AI Client, Mistral, Qwen, or DeepL translation. Database-backed translation memory, indexable language URLs, translated slugs, hreflang, and an editor for correcting machine output. No plugin subscription; third-party translation APIs may incur charges.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 7.0
  * Requires PHP:      7.4
  * Author:            Leadstart Media, Inc.
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'LEADST_VERSION', '1.0.0' );
+define( 'LEADST_VERSION', '1.0.1' );
 define( 'LEADST_FILE', __FILE__ );
 define( 'LEADST_PATH', plugin_dir_path( __FILE__ ) );
 define( 'LEADST_URL', plugin_dir_url( __FILE__ ) );
@@ -147,6 +147,7 @@ final class LEADST_Plugin {
 			'translate_slugs'      => 1,
 			'canonical_slug_redirect' => 1,
 			'add_hreflang'         => 1,
+			'sitemap_translated_only' => 0,
 			'translate_meta'       => 1,
 			'switcher_style'       => 'dropdown',
 			'switcher_floating'    => 0,
@@ -165,6 +166,7 @@ final class LEADST_Plugin {
 			'preserve_terms'       => "",
 			'queue_batch_size'     => 40,
 			'warm_batch_size'      => 3,
+			'live_limit'           => 0,
 			'db_version'           => 0,
 		);
 	}

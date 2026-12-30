@@ -257,9 +257,21 @@ class LEADST_Engine_Google_V2 extends LEADST_Engine {
 		return 'google_v2';
 	}
 
-	const ENDPOINT     = 'https://translation.googleapis.com/language/translate/v2';
-	const MAX_SEGMENTS = 100;
-	const MAX_CHARS    = 18000;
+	const ENDPOINT = 'https://translation.googleapis.com/language/translate/v2';
+
+	/**
+	 * Cloud Translation Basic rejects a request over 100,000 bytes with
+	 * 400 INVALID_ARGUMENT, whatever quota is left. Chunks are measured in
+	 * encoded bytes rather than characters, because the body is JSON and a
+	 * non-ASCII character escapes to \uXXXX — six bytes for one character.
+	 * Counting characters would walk a Japanese page straight through the
+	 * limit.
+	 *
+	 * Google documents no cap on segments per request, so MAX_SEGMENTS is
+	 * only a guard on response size and parse cost.
+	 */
+	const MAX_BODY_BYTES = 90000;
+	const MAX_SEGMENTS   = 500;
 
 	/**
 	 * Whether an API key is present.
@@ -322,19 +334,38 @@ class LEADST_Engine_Google_V2 extends LEADST_Engine {
 	protected function chunk( array $texts ) {
 		$chunks  = array();
 		$current = array();
-		$chars   = 0;
+		$bytes   = 0;
+
+		// Room for the rest of the body: target, source, format, model and
+		// the comma between each segment.
+		$budget = self::MAX_BODY_BYTES - 1024;
 
 		foreach ( $texts as $text ) {
-			$len = LEADST_DB::char_count( $text );
+			// Encoded length, so escaping is counted as the API sees it.
+			$len = strlen( wp_json_encode( $text ) );
 
-			if ( $current && ( count( $current ) >= self::MAX_SEGMENTS || ( $chars + $len ) > self::MAX_CHARS ) ) {
+			// A single segment too large to send goes in a chunk of its own.
+			// The API refuses it and names the real cause, rather than one
+			// oversized string failing every batch it lands in.
+			if ( $len > $budget ) {
+				if ( $current ) {
+					$chunks[] = $current;
+					$current  = array();
+					$bytes    = 0;
+				}
+
+				$chunks[] = array( $text );
+				continue;
+			}
+
+			if ( $current && ( count( $current ) >= self::MAX_SEGMENTS || ( $bytes + $len ) > $budget ) ) {
 				$chunks[] = $current;
 				$current  = array();
-				$chars    = 0;
+				$bytes    = 0;
 			}
 
 			$current[] = $text;
-			$chars    += $len;
+			$bytes    += $len;
 		}
 
 		if ( $current ) {

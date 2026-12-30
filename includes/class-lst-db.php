@@ -21,6 +21,15 @@ class LEADST_DB {
 	const STATUS_FAILED  = 3;
 
 	/**
+	 * Warm-queue statuses. The warm table reuses the numbers above with
+	 * different meanings: 0 queued, 2 fetched, 3 given up on. Only a fetched
+	 * row means a page has actually been through translation, which is why
+	 * the progress counter's "done" (anything not 0 or 1) is the wrong test
+	 * for the sitemap -- it counts failures as finished.
+	 */
+	const WARM_DONE = 2;
+
+	/**
 	 * Strings table name.
 	 *
 	 * @return string
@@ -700,12 +709,146 @@ class LEADST_DB {
 	 *
 	 * @return bool Whether the deletion succeeded.
 	 */
+	/**
+	 * How many URLs the pre-fill crawl has completed, per language.
+	 *
+	 * Finished jobs keep their row and carry STATUS_HUMAN, so this is a
+	 * durable record of what has actually been translated rather than a
+	 * snapshot of a queue.
+	 *
+	 * @return array<string,int> Language slug => completed URL count.
+	 */
+	public static function warm_done_counts() {
+		global $wpdb;
+
+		$cached = wp_cache_get( 'warm_done_counts', 'leadstart_translate' );
+
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Prepared identifier; result cached immediately below.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				'SELECT lang, COUNT(*) AS total FROM %i WHERE status = %d GROUP BY lang',
+				self::warm_table(),
+				self::WARM_DONE
+			),
+			ARRAY_A
+		);
+
+		$out = array();
+
+		foreach ( (array) $rows as $row ) {
+			$out[ (string) $row['lang'] ] = (int) $row['total'];
+		}
+
+		wp_cache_set( 'warm_done_counts', $out, 'leadstart_translate', 300 );
+
+		return $out;
+	}
+
+	/**
+	 * Source URLs the pre-fill crawl has completed for one language.
+	 *
+	 * These are untranslated URLs: the crawler stores what it was given and
+	 * translates at fetch time, so callers pass each one through the router
+	 * themselves.
+	 *
+	 * @param string $lang   Language slug.
+	 * @param int    $limit  Maximum rows.
+	 * @param int    $offset Rows to skip.
+	 * @return string[]
+	 */
+	public static function warm_done_urls( $lang, $limit = 500, $offset = 0 ) {
+		global $wpdb;
+
+		$lang = (string) $lang;
+
+		if ( '' === $lang ) {
+			return array();
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Prepared; a sitemap page is crawled rarely and the row set is large enough that caching it would cost more than the query.
+		$rows = $wpdb->get_col(
+			$wpdb->prepare(
+				'SELECT url FROM %i WHERE lang = %s AND status = %d ORDER BY id ASC LIMIT %d OFFSET %d',
+				self::warm_table(),
+				$lang,
+				self::WARM_DONE,
+				max( 1, (int) $limit ),
+				max( 0, (int) $offset )
+			)
+		);
+
+		return array_map( 'strval', (array) $rows );
+	}
+
+	/**
+	 * Which languages the crawl has completed, for each of the given URLs.
+	 *
+	 * Used to keep hreflang honest: an alternate is only worth declaring for
+	 * a language that actually has the page. Declaring all of them would put
+	 * the untranslated URLs back into the sitemap by another route.
+	 *
+	 * One query per sitemap page. It filters on url_hash, which is only the
+	 * second column of the (lang, url_hash) key, so MySQL works from the
+	 * status index instead -- acceptable because sitemaps are fetched rarely
+	 * and the alternative is one query per language.
+	 *
+	 * @param string[] $urls Source URLs.
+	 * @return array<string,string[]> URL => language slugs.
+	 */
+	public static function warm_done_langs_for( array $urls ) {
+		global $wpdb;
+
+		$urls = array_values( array_unique( array_filter( array_map( 'strval', $urls ) ) ) );
+
+		if ( ! $urls ) {
+			return array();
+		}
+
+		$by_hash = array();
+		$hashes  = array();
+
+		foreach ( $urls as $url ) {
+			$hash             = md5( $url );
+			$by_hash[ $hash ] = $url;
+			$hashes[]         = $hash;
+		}
+
+		$slots = implode( ', ', array_fill( 0, count( $hashes ), '%s' ) );
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $slots is a generated list of placeholders, never data; every value is passed through prepare below.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT url_hash, lang FROM %i WHERE status = %d AND url_hash IN ( {$slots} )",
+				array_merge( array( self::warm_table(), self::WARM_DONE ), $hashes )
+			),
+			ARRAY_A
+		);
+		// phpcs:enable
+
+		$out = array();
+
+		foreach ( (array) $rows as $row ) {
+			$hash = (string) $row['url_hash'];
+
+			if ( isset( $by_hash[ $hash ] ) ) {
+				$out[ $by_hash[ $hash ] ][] = (string) $row['lang'];
+			}
+		}
+
+		return $out;
+	}
+
 	public static function clear_warm_jobs() {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Admin-initiated full-table purge; prepared identifier, no cacheable query result.
 		$ok = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i', self::warm_table() ) );
 		if ( false !== $ok ) {
 			wp_cache_delete( 'warm_progress', 'leadstart_translate' );
+			wp_cache_delete( 'warm_done_counts', 'leadstart_translate' );
 		}
 		return false !== $ok;
 	}
